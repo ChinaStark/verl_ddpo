@@ -1,0 +1,64 @@
+hydra:
+  searchpath:
+    - file://verl/trainer/config
+
+defaults:
+  - ppo_trainer
+  - _self_
+
+data:
+  # One "generation batch" of distinct prompts fed to the adaptive rollout loop.
+  # Keep it modest: each prompt may consume up to b_max rollouts.
+  gen_batch_size: ${data.train_batch_size}
+
+reward:
+  reward_manager:
+    name: naive
+  # The text-to-SQL execution reward is an EXTERNAL py file (not source code).
+  # It is used BOTH to judge correct/wrong during adaptive rollout AND as the GRPO reward.
+  custom_reward_function:
+    path: adaptive_sql/sql_reward.py
+    name: compute_score
+    reward_kwargs:
+      # root dir holding the sqlite databases: <db_root>/<db_id>/<db_id>.sqlite
+      db_root: null
+      exec_timeout: 30.0
+
+algorithm:
+  adv_estimator: grpo
+  # Balanced 4:4 groups -> std is stable, so keep std normalization on.
+  norm_adv_by_std_in_grpo: True
+  use_kl_in_reward: False
+
+  # DAPO-style group filtering is DISABLED: the adaptive rollout below does per-sample
+  # online filtering instead.
+  filter_groups:
+    enable: False
+
+  # ---- Stage-1 adaptive rollout + online dynamic data filtering ----
+  adaptive_rollout:
+    enable: True
+    n_correct: 4            # target correct rollouts per training group
+    n_wrong: 4              # target wrong rollouts per training group
+    b_max: 32               # per-prompt rollout budget (hard upper bound)
+    micro_rollout_n: 8      # rollouts generated per active prompt per round (GPU efficiency knob)
+    correct_threshold: 1.0  # reward >= threshold counts as "correct"
+    # If a whole gen batch cannot fill train_batch_size learnable prompts, keep pulling more
+    # gen batches. 0 = no upper limit.
+    max_num_gen_batches: 0
+    # Optional: dump prompts routed as "too_hard" to this jsonl for Stage-2 hard-sample mining.
+    # Recyclable Curriculum works automatically even without this, because filtering is
+    # per-step and never deletes anything from the dataset.
+    stage2_dump_path: null
+
+actor_rollout_ref:
+  rollout:
+    # IMPORTANT: set rollout.n == n_correct + n_wrong (group_size). The adaptive loop builds
+    # groups of this size, and the actor/critic mini-batch scaling uses rollout.n.
+    n: 8
+    # temperature must be > 0 so incremental rollouts are diverse.
+    temperature: 1.0
+
+trainer:
+  project_name: verl-adaptive-sql
+  experiment_name: adaptive_rollout_grpo
